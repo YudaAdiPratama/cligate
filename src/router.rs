@@ -5,7 +5,8 @@ use crate::catalog::{
 use crate::config::{is_cancelled, now_f64, now_sec, set_progress, Config};
 use crate::json::{parse_json, Json};
 use crate::providers::{
-    execute_claude_turn, execute_codex_turn, CliSessionCache, StickySessionManager,
+    execute_claude_turn, execute_codex_turn, CliSessionCache, KiroProvider, KiroRequestMeta,
+    StickySessionManager,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -50,6 +51,7 @@ pub struct ProviderRouter {
     cfg: Config,
     sticky: Arc<StickySessionManager>,
     cli_cache: Arc<CliSessionCache>,
+    kiro: Arc<KiroProvider>,
     state: Mutex<RouterState>,
 }
 
@@ -61,7 +63,7 @@ impl ProviderRouter {
         let mut provider_input_tokens = HashMap::new();
         let mut provider_output_tokens = HashMap::new();
         let mut provider_cached_tokens = HashMap::new();
-        for p in ["claude", "codex", "agy"] {
+        for p in ["claude", "codex", "agy", "kiro"] {
             cooldown_until.insert(p.to_string(), 0.0);
             last_error.insert(p.to_string(), String::new());
             provider_calls.insert(p.to_string(), 0);
@@ -77,10 +79,12 @@ impl ProviderRouter {
                 .unwrap_or(true)
         });
         let cli_cache = Arc::new(CliSessionCache::new(&cfg));
+        let kiro = Arc::new(KiroProvider::new());
         Self {
             cfg,
             sticky,
             cli_cache,
+            kiro,
             state: Mutex::new(RouterState {
                 fallback_enabled,
                 fallback_order: vec!["claude".to_string(), "codex".to_string(), "agy".to_string()],
@@ -125,7 +129,7 @@ impl ProviderRouter {
                     st.last_error.insert(p.to_string(), String::new());
                 }
             } else {
-                for p in ["claude", "codex", "agy"] {
+                for p in ["claude", "codex", "agy", "kiro"] {
                     st.cooldown_until.insert(p.to_string(), 0.0);
                     st.last_error.insert(p.to_string(), String::new());
                 }
@@ -284,6 +288,10 @@ impl ProviderRouter {
         healthy
     }
 
+    pub(crate) fn kiro(&self) -> &Arc<KiroProvider> {
+        &self.kiro
+    }
+
     pub(crate) fn execute_turn(
         &self,
         messages: &[Json],
@@ -293,13 +301,37 @@ impl ProviderRouter {
         agent_name: Option<&str>,
         on_delta: &mut Option<&mut dyn FnMut(&str)>,
     ) -> Result<(String, Json, String, String), String> {
-        self.execute_turn_with_chain(
+        self.execute_turn_with_chain_and_meta(
             messages,
             tools,
             requested_model,
             effort,
             agent_name,
             None,
+            &KiroRequestMeta::default(),
+            on_delta,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn execute_turn_with_meta(
+        &self,
+        messages: &[Json],
+        tools: Option<&[Json]>,
+        requested_model: &str,
+        effort: String,
+        agent_name: Option<&str>,
+        meta: &KiroRequestMeta,
+        on_delta: &mut Option<&mut dyn FnMut(&str)>,
+    ) -> Result<(String, Json, String, String), String> {
+        self.execute_turn_with_chain_and_meta(
+            messages,
+            tools,
+            requested_model,
+            effort,
+            agent_name,
+            None,
+            meta,
             on_delta,
         )
     }
@@ -310,9 +342,33 @@ impl ProviderRouter {
         messages: &[Json],
         tools: Option<&[Json]>,
         requested_model: &str,
+        effort: String,
+        agent_name: Option<&str>,
+        explicit_chain: Option<&[String]>,
+        on_delta: &mut Option<&mut dyn FnMut(&str)>,
+    ) -> Result<(String, Json, String, String), String> {
+        self.execute_turn_with_chain_and_meta(
+            messages,
+            tools,
+            requested_model,
+            effort,
+            agent_name,
+            explicit_chain,
+            &KiroRequestMeta::default(),
+            on_delta,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_turn_with_chain_and_meta(
+        &self,
+        messages: &[Json],
+        tools: Option<&[Json]>,
+        requested_model: &str,
         mut effort: String,
         agent_name: Option<&str>,
         explicit_chain: Option<&[String]>,
+        meta: &KiroRequestMeta,
         on_delta: &mut Option<&mut dyn FnMut(&str)>,
     ) -> Result<(String, Json, String, String), String> {
         if (effort.is_empty() || effort == "medium") && agent_name.is_some() {
@@ -362,6 +418,14 @@ impl ProviderRouter {
                     tools,
                     target_model,
                     &effort,
+                    on_delta,
+                ),
+                "kiro" => self.kiro.execute_turn(
+                    messages,
+                    tools,
+                    target_model,
+                    &effort,
+                    meta,
                     on_delta,
                 ),
                 _ => continue,
@@ -440,7 +504,7 @@ impl ProviderRouter {
         let routes = load_agent_routes(&self.cfg.routes_path);
         let st = self.state.lock().unwrap();
         let mut provs = Vec::new();
-        for p in ["claude", "codex", "agy"] {
+        for p in ["claude", "codex", "agy", "kiro"] {
             let until = st.cooldown_until.get(p).copied().unwrap_or(0.0);
             let rem = ((until - now).max(0.0) * 10.0).round() / 10.0;
             let calls = st.provider_calls.get(p).copied().unwrap_or(0);
@@ -480,6 +544,7 @@ impl ProviderRouter {
             ),
             ("recent_fallbacks", Json::Arr(recent)),
             ("cli_session_cache", self.cli_cache.stats()),
+            ("kiro", self.kiro.stats()),
         ])
     }
 }

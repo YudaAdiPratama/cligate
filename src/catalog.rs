@@ -48,8 +48,21 @@ pub(crate) const CLAUDE_MODELS: &[&str] = &[
     "claude-mythos-5-1",
 ];
 
+pub(crate) const KIRO_MODELS: &[&str] = &[
+    "kr/auto",
+    "kr/claude-opus-5.5",
+    "kr/claude-opus-5.5-thinking",
+    "kr/claude-opus-5",
+    "kr/claude-opus-5-thinking",
+    "kr/claude-sonnet-5",
+    "kr/claude-sonnet-4.5",
+    "kr/claude-haiku-4.5",
+    "kr/deepseek-3.2",
+];
+
 pub(crate) const CODEX_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 pub(crate) const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+pub(crate) const KIRO_EFFORTS: &[&str] = &["low", "medium", "high", "max"];
 
 fn agy_effort_tiers(model: &str) -> &'static [&'static str] {
     match model {
@@ -99,6 +112,11 @@ pub(crate) fn all_known_models() -> Vec<(&'static str, &'static str, &'static [&
     for &m in CLAUDE_MODELS {
         if seen.insert(m) {
             out.push((m, "claude", CLAUDE_EFFORTS));
+        }
+    }
+    for &m in KIRO_MODELS {
+        if seen.insert(m) {
+            out.push((m, "kiro", KIRO_EFFORTS));
         }
     }
     out
@@ -271,6 +289,9 @@ pub fn detect_primary_provider(raw_model: &str, default_model: &str) -> (String,
         if matches!(p_low.as_str(), "claude" | "claude-code" | "anthropic") {
             return ("claude".to_string(), rest.to_string());
         }
+        if matches!(p_low.as_str(), "kr" | "kiro") {
+            return ("kiro".to_string(), rest.to_string());
+        }
         model = rest;
     }
     let cleaned = model.strip_suffix("-900k").unwrap_or(model);
@@ -347,6 +368,15 @@ pub fn map_fallback_model(
                 "claude-sonnet-5-5".to_string()
             }
         }
+        "kiro" => {
+            if is_fast {
+                "claude-haiku-4.5".to_string()
+            } else if is_flagship {
+                "claude-opus-5".to_string()
+            } else {
+                "claude-sonnet-5".to_string()
+            }
+        }
         _ => default_model.to_string(),
     }
 }
@@ -359,6 +389,7 @@ pub(crate) fn infer_provider_and_model(raw_model: &str) -> (String, String) {
             "claude" | "anthropic" => "anthropic",
             "codex" | "openai-codex" => "openai-codex",
             "agy" | "antigravity" => "agy",
+            "kr" | "kiro" => "kiro",
             other => other,
         };
         return (mapped.to_string(), m.trim().to_string());

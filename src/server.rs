@@ -2,7 +2,7 @@ use crate::catalog::{all_known_models, extract_effort, resolve_agy_model};
 use crate::config::{gen_hex_id, now_sec, Config};
 use crate::json::{parse_json, Json};
 use crate::prompt::parse_tool_calls;
-use crate::providers::{StandbyModelPool, StickySessionManager};
+use crate::providers::{KiroRequestMeta, StandbyModelPool, StickySessionManager};
 use crate::router::{load_agent_routes, ProviderRouter};
 use std::collections::HashMap;
 use std::fs;
@@ -156,6 +156,12 @@ fn handle_client(
             return;
         }
 
+        if path == "/v1/kiro/stats" || path == "/v1/kiro/cache" {
+            let payload = router.kiro().stats();
+            send_json_response(&mut stream, 200, "OK", &payload);
+            return;
+        }
+
         if path == "/v1/router/agents" {
             let routes = load_agent_routes(&cfg.routes_path);
             send_json_response(&mut stream, 200, "OK", &routes);
@@ -181,6 +187,7 @@ fn handle_client(
                     "agy" => "antigravity",
                     "codex" => "openai-codex",
                     "claude" => "anthropic-claude-code",
+                    "kiro" => "aws-kiro",
                     other => other,
                 };
                 data.push(Json::obj(vec![
@@ -226,6 +233,33 @@ fn handle_client(
     }
 
     if req.method == "POST" {
+        if path == "/v1/kiro/cache/purge" {
+            let purged = router.kiro().purge_response_cache();
+            send_json_response(
+                &mut stream,
+                200,
+                "OK",
+                &Json::obj(vec![
+                    ("status", Json::Str("ok".to_string())),
+                    ("purged_entries", Json::Num(purged as f64)),
+                ]),
+            );
+            return;
+        }
+
+        if path == "/v1/kiro/auth/refresh" {
+            match router.kiro().force_refresh_token() {
+                Ok(auth_status) => send_json_response(&mut stream, 200, "OK", &auth_status),
+                Err(e) => send_json_response(
+                    &mut stream,
+                    500,
+                    "Internal Server Error",
+                    &Json::obj(vec![("error", Json::obj(vec![("message", Json::Str(e))]))]),
+                ),
+            }
+            return;
+        }
+
         if path == "/v1/router/reset" {
             let parsed = parse_json(&req.body).unwrap_or_else(|_| Json::Obj(Vec::new()));
             let prov = parsed.get("provider").and_then(|v| v.as_str());
@@ -276,6 +310,12 @@ fn handle_client(
                     );
                 }
             }
+            return;
+        }
+
+        if path == "/v1/kiro/stats" || path == "/v1/kiro/cache" {
+            let payload = router.kiro().stats();
+            send_json_response(&mut stream, 200, "OK", &payload);
             return;
         }
 
@@ -395,17 +435,33 @@ fn handle_client(
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
+        let kiro_meta = KiroRequestMeta {
+            session_id: req
+                .headers
+                .get("x-session-id")
+                .cloned()
+                .or_else(|| {
+                    body_json
+                        .get("metadata")
+                        .and_then(|m| m.get("user_id"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                }),
+            cache_header: req.headers.get("x-cache").cloned(),
+        };
+
         let completion_id = gen_hex_id("chatcmpl-");
         let created = now_sec();
 
         if !stream_mode || tools.map(|t| !t.is_empty()).unwrap_or(false) {
             let mut no_cb: Option<&mut dyn FnMut(&str)> = None;
-            match router.execute_turn(
+            match router.execute_turn_with_meta(
                 messages,
                 tools,
                 &requested_model,
                 effort,
                 agent_name.as_deref(),
+                &kiro_meta,
                 &mut no_cb,
             ) {
                 Ok((raw_output, usage, resolved_model, used_provider)) => {
@@ -577,12 +633,13 @@ fn handle_client(
         let mut err_to_send = None;
         {
             let mut cb_opt: Option<&mut dyn FnMut(&str)> = Some(&mut send_delta);
-            if let Err(e) = router.execute_turn(
+            if let Err(e) = router.execute_turn_with_meta(
                 messages,
                 tools,
                 &requested_model,
                 effort,
                 agent_name.as_deref(),
+                &kiro_meta,
                 &mut cb_opt,
             ) {
                 err_to_send = Some(e);
