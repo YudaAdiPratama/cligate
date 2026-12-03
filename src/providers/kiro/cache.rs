@@ -56,6 +56,10 @@ struct SessionEntry {
     last_break_at: Option<usize>,
     last_credits: f64,
     total_credits: f64,
+    total_prompt_tokens: i64,
+    total_completion_tokens: i64,
+    total_cache_read_tokens: i64,
+    total_cache_write_tokens: i64,
     last_seen: f64,
 }
 
@@ -72,6 +76,8 @@ pub(crate) struct KiroRequestRecord {
     pub(crate) context_usage_pct: f64,
     pub(crate) prompt_tokens: i64,
     pub(crate) completion_tokens: i64,
+    pub(crate) cache_read_tokens: i64,
+    pub(crate) cache_write_tokens: i64,
     pub(crate) latency_ms: u64,
     pub(crate) ok: bool,
 }
@@ -94,6 +100,10 @@ struct CacheState {
     prefix_breaks: u64,
     total_credits: f64,
     est_credits_saved_local: f64,
+    total_prompt_tokens: i64,
+    total_completion_tokens: i64,
+    total_cache_read_tokens: i64,
+    total_cache_write_tokens: i64,
     total_errors: u64,
 }
 
@@ -133,6 +143,10 @@ impl KiroCache {
                 prefix_breaks: 0,
                 total_credits: 0.0,
                 est_credits_saved_local: 0.0,
+                total_prompt_tokens: 0,
+                total_completion_tokens: 0,
+                total_cache_read_tokens: 0,
+                total_cache_write_tokens: 0,
                 total_errors: 0,
             }),
             inflight: Mutex::new(HashMap::new()),
@@ -307,6 +321,10 @@ impl KiroCache {
             st.upstream_calls += 1;
             st.total_credits += rec.credits;
         }
+        st.total_prompt_tokens += rec.prompt_tokens.max(0);
+        st.total_completion_tokens += rec.completion_tokens.max(0);
+        st.total_cache_read_tokens += rec.cache_read_tokens.max(0);
+        st.total_cache_write_tokens += rec.cache_write_tokens.max(0);
         if !rec.ok {
             st.total_errors += 1;
         }
@@ -331,6 +349,10 @@ impl KiroCache {
                     last_break_at: None,
                     last_credits: 0.0,
                     total_credits: 0.0,
+                    total_prompt_tokens: 0,
+                    total_completion_tokens: 0,
+                    total_cache_read_tokens: 0,
+                    total_cache_write_tokens: 0,
                     last_seen: now,
                 });
             entry.model = rec.model.clone();
@@ -345,6 +367,10 @@ impl KiroCache {
             }
             entry.last_credits = rec.credits;
             entry.total_credits += rec.credits;
+            entry.total_prompt_tokens += rec.prompt_tokens.max(0);
+            entry.total_completion_tokens += rec.completion_tokens.max(0);
+            entry.total_cache_read_tokens += rec.cache_read_tokens.max(0);
+            entry.total_cache_write_tokens += rec.cache_write_tokens.max(0);
             entry.last_seen = now;
 
             if st.sessions.len() > MAX_SESSIONS {
@@ -405,6 +431,19 @@ impl KiroCache {
                     ),
                     ("last_credits", Json::Num(s.last_credits)),
                     ("total_credits", Json::Num(s.total_credits)),
+                    ("total_prompt_tokens", Json::Num(s.total_prompt_tokens as f64)),
+                    (
+                        "total_completion_tokens",
+                        Json::Num(s.total_completion_tokens as f64),
+                    ),
+                    (
+                        "total_cache_read_tokens",
+                        Json::Num(s.total_cache_read_tokens as f64),
+                    ),
+                    (
+                        "total_cache_write_tokens",
+                        Json::Num(s.total_cache_write_tokens as f64),
+                    ),
                     ("idle_sec", Json::Num(((now - s.last_seen) * 10.0).round() / 10.0)),
                 ])
             })
@@ -433,6 +472,8 @@ impl KiroCache {
                     ("context_usage_pct", Json::Num(r.context_usage_pct)),
                     ("prompt_tokens", Json::Num(r.prompt_tokens as f64)),
                     ("completion_tokens", Json::Num(r.completion_tokens as f64)),
+                    ("cache_read_tokens", Json::Num(r.cache_read_tokens as f64)),
+                    ("cache_write_tokens", Json::Num(r.cache_write_tokens as f64)),
                     ("latency_ms", Json::Num(r.latency_ms as f64)),
                     ("ok", Json::Bool(r.ok)),
                 ])
@@ -452,6 +493,19 @@ impl KiroCache {
             (
                 "est_credits_saved_local",
                 Json::Num(st.est_credits_saved_local),
+            ),
+            ("total_prompt_tokens", Json::Num(st.total_prompt_tokens as f64)),
+            (
+                "total_completion_tokens",
+                Json::Num(st.total_completion_tokens as f64),
+            ),
+            (
+                "total_cache_read_tokens",
+                Json::Num(st.total_cache_read_tokens as f64),
+            ),
+            (
+                "total_cache_write_tokens",
+                Json::Num(st.total_cache_write_tokens as f64),
             ),
             ("total_errors", Json::Num(st.total_errors as f64)),
             ("response_cache_entries", Json::Num(st.responses.len() as f64)),
@@ -488,12 +542,20 @@ mod tests {
                 context_usage_pct: 1.9,
                 prompt_tokens: 8000,
                 completion_tokens: 10,
+                cache_read_tokens: 6400,
+                cache_write_tokens: 1600,
                 latency_ms: 4000,
                 ok: true,
             },
             h1,
             true,
         );
+
+        let stats = cache.stats_json();
+        assert_eq!(stats.get("total_prompt_tokens").and_then(|v| v.as_i64()), Some(8000));
+        assert_eq!(stats.get("total_completion_tokens").and_then(|v| v.as_i64()), Some(10));
+        assert_eq!(stats.get("total_cache_read_tokens").and_then(|v| v.as_i64()), Some(6400));
+        assert_eq!(stats.get("total_cache_write_tokens").and_then(|v| v.as_i64()), Some(1600));
 
         // Turn 2 appends history[0] -> prefix hit!
         let h2 = vec!["sys".to_string(), "tools".to_string(), "turn0".to_string()];
