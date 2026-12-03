@@ -72,12 +72,16 @@ impl ProviderRouter {
             provider_cached_tokens.insert(p.to_string(), 0);
         }
         let routes = load_agent_routes(&cfg.routes_path);
-        let fallback_enabled = cfg.fallback_enabled.unwrap_or_else(|| {
-            routes
-                .get("fallback_enabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true)
-        });
+        let fallback_enabled = if cfg.kiro_only {
+            false
+        } else {
+            cfg.fallback_enabled.unwrap_or_else(|| {
+                routes
+                    .get("fallback_enabled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true)
+            })
+        };
         let cli_cache = Arc::new(CliSessionCache::new(&cfg));
         let kiro = Arc::new(KiroProvider::new());
         Self {
@@ -220,6 +224,12 @@ impl ProviderRouter {
     ) -> Vec<(String, String)> {
         let (primary_provider, bare_req) =
             detect_primary_provider(requested_model, &self.cfg.default_model);
+        if self.cfg.kiro_only {
+            if primary_provider == "kiro" {
+                return vec![("kiro".to_string(), bare_req)];
+            }
+            return Vec::new();
+        }
         let fallback_on = self.is_fallback_enabled();
         if explicit_chain.is_none() && !fallback_on {
             return vec![(primary_provider, bare_req)];
@@ -378,6 +388,11 @@ impl ProviderRouter {
         }
         let candidates =
             self.build_target_candidates_with_chain(requested_model, agent_name, explicit_chain);
+        if self.cfg.kiro_only && candidates.is_empty() {
+            return Err(format!(
+                "Model '{requested_model}' rejected: cligate is running in kiro-only mode (agy/codex/claude disabled)"
+            ));
+        }
         let primary_provider = candidates
             .first()
             .map(|(p, _)| p.clone())
@@ -395,14 +410,14 @@ impl ProviderRouter {
             };
             set_progress(&progress);
             let res = match provider.as_str() {
-                "agy" => {
+                "agy" if !self.cfg.kiro_only => {
                     let resolved =
                         resolve_agy_model(target_model, &effort, &self.cfg.default_model);
                     self.sticky
                         .run_cached_turn(&resolved, messages, tools, on_delta)
                         .map(|(out, usage)| (out, usage, resolved))
                 }
-                "codex" => execute_codex_turn(
+                "codex" if !self.cfg.kiro_only => execute_codex_turn(
                     &self.cfg,
                     &self.cli_cache,
                     messages,
@@ -411,7 +426,7 @@ impl ProviderRouter {
                     &effort,
                     on_delta,
                 ),
-                "claude" => execute_claude_turn(
+                "claude" if !self.cfg.kiro_only => execute_claude_turn(
                     &self.cfg,
                     &self.cli_cache,
                     messages,

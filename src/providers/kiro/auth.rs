@@ -43,11 +43,13 @@ impl KiroCredentials {
     fn from_json(j: &Json) -> Option<Self> {
         let access_token = j
             .get("accessToken")
+            .or_else(|| j.get("access_token"))
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
         let refresh_token = j
             .get("refreshToken")
+            .or_else(|| j.get("refresh_token"))
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
@@ -57,12 +59,15 @@ impl KiroCredentials {
         let psd = j.get("providerSpecificData");
         let profile_arn = j
             .get("profileArn")
+            .or_else(|| j.get("profile_arn"))
             .or_else(|| psd.and_then(|p| p.get("profileArn")))
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
         let auth_method = j
             .get("authMethod")
+            .or_else(|| j.get("auth_method"))
+            .or_else(|| j.get("provider"))
             .or_else(|| psd.and_then(|p| p.get("authMethod")))
             .and_then(|v| v.as_str())
             .unwrap_or("imported")
@@ -76,12 +81,14 @@ impl KiroCredentials {
             .to_string();
         let client_id = j
             .get("clientId")
+            .or_else(|| j.get("client_id"))
             .or_else(|| psd.and_then(|p| p.get("clientId")))
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
         let client_secret = j
             .get("clientSecret")
+            .or_else(|| j.get("client_secret"))
             .or_else(|| psd.and_then(|p| p.get("clientSecret")))
             .and_then(|v| v.as_str())
             .unwrap_or("")
@@ -94,6 +101,7 @@ impl KiroCredentials {
             })
             .or_else(|| {
                 j.get("expiresAt")
+                    .or_else(|| j.get("expires_at"))
                     .and_then(|v| v.as_str())
                     .and_then(parse_iso8601_utc)
             })
@@ -196,20 +204,22 @@ impl KiroTokenCache {
         }
     }
 
-    /// Import credentials from ~/.aws/sso/cache/kiro-auth-token.json or ~/.9router/db/data.sqlite.
+    /// Import credentials from kiro-cli sqlite, ~/.aws/sso/cache/kiro-auth-token.json, or ~/.9router/db/data.sqlite.
     pub(crate) fn import_credentials(&self) -> Result<String, String> {
         let aws_path = home_dir()
             .join(".aws")
             .join("sso")
             .join("cache")
             .join("kiro-auth-token.json");
-        let (creds, src) = if let Some(c) = load_from_file(&aws_path) {
+        let (creds, src) = if let Some(c) = load_from_kiro_cli_db() {
+            (c, "~/.local/share/kiro-cli/data.sqlite3".to_string())
+        } else if let Some(c) = load_from_file(&aws_path) {
             (c, aws_path.to_string_lossy().into_owned())
         } else if let Some(c) = load_from_9router_db() {
             (c, "~/.9router/db/data.sqlite".to_string())
         } else {
             return Err(
-                "No Kiro credentials found in ~/.aws/sso/cache/kiro-auth-token.json or ~/.9router/db/data.sqlite"
+                "No Kiro credentials found in ~/.local/share/kiro-cli/data.sqlite3, ~/.aws/sso/cache/kiro-auth-token.json, or ~/.9router/db/data.sqlite"
                     .to_string(),
             );
         };
@@ -265,6 +275,32 @@ impl KiroTokenCache {
                 }
                 c
             }
+        };
+
+        // If kiro-cli was re-authenticated via `kiro-cli login`, adopt its fresh credentials automatically.
+        let creds = if let Some(cli_creds) = load_from_kiro_cli_db() {
+            let changed = cli_creds.access_token != creds.access_token
+                || cli_creds.refresh_token != creds.refresh_token;
+            if changed {
+                let _ = write_secret_file(
+                    &self.auth_path,
+                    &format!("{}\n", cli_creds.to_json().dump_pretty()),
+                );
+                let mut st = self.state.lock().unwrap();
+                st.creds = Some(cli_creds.clone());
+                st.source = "~/.local/share/kiro-cli/data.sqlite3".to_string();
+                st.last_error.clear();
+                if cli_creds.is_valid(now) {
+                    st.refreshes += 1;
+                    st.last_refresh_at = now_f64();
+                    return Ok(cli_creds);
+                }
+                cli_creds
+            } else {
+                creds
+            }
+        } else {
+            creds
         };
 
         if creds.refresh_token.is_empty() {
@@ -331,6 +367,35 @@ impl KiroTokenCache {
 fn load_from_file(path: &Path) -> Option<KiroCredentials> {
     let raw = fs::read_to_string(path).ok()?;
     let j = parse_json(&raw).ok()?;
+    KiroCredentials::from_json(&j)
+}
+
+fn load_from_kiro_cli_db() -> Option<KiroCredentials> {
+    let db_path = home_dir()
+        .join(".local")
+        .join("share")
+        .join("kiro-cli")
+        .join("data.sqlite3");
+    if !db_path.is_file() {
+        return None;
+    }
+    let out = Command::new("sqlite3")
+        .arg("-readonly")
+        .arg(&db_path)
+        .arg("SELECT value FROM auth_kv WHERE key IN ('kirocli:social:token', 'kirocli:odic:token', 'kirocli:oidc:token') ORDER BY CASE key WHEN 'kirocli:social:token' THEN 0 ELSE 1 END LIMIT 1;")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let j = parse_json(trimmed).ok()?;
     KiroCredentials::from_json(&j)
 }
 
@@ -461,5 +526,17 @@ mod tests {
     fn parses_iso8601_utc() {
         let ts = parse_iso8601_utc("2026-12-03T21:57:58.056Z").unwrap();
         assert_eq!(ts as i64, 1_796_335_078);
+    }
+
+    #[test]
+    fn parses_kiro_cli_snake_case_token() {
+        let raw = r#"{"access_token":"at_123","refresh_token":"rt_456","expires_at":"2026-12-03T22:45:30.526446483Z","profile_arn":"arn:aws:codewhisperer:us-east-1:123:profile/ABC","provider":"google"}"#;
+        let j = parse_json(raw).unwrap();
+        let c = KiroCredentials::from_json(&j).unwrap();
+        assert_eq!(c.access_token, "at_123");
+        assert_eq!(c.refresh_token, "rt_456");
+        assert_eq!(c.auth_method, "google");
+        assert!(c.profile_arn.ends_with("/ABC"));
+        assert!(c.expires_at > 1_796_337_000.0);
     }
 }

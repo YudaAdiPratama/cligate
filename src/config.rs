@@ -143,6 +143,7 @@ pub(crate) struct Config {
     pub(crate) max_sticky_sessions: usize,
     pub(crate) cooldown_sec: f64,
     pub(crate) fallback_enabled: Option<bool>,
+    pub(crate) kiro_only: bool,
 }
 
 impl Config {
@@ -182,6 +183,10 @@ impl Config {
         let fallback_enabled = env::var("CLIGATE_FALLBACK")
             .ok()
             .and_then(|v| parse_bool_flag(&v));
+        let kiro_only = env::var("CLIGATE_KIRO_ONLY")
+            .ok()
+            .and_then(|v| parse_bool_flag(&v))
+            .unwrap_or(false);
 
         Self {
             host,
@@ -197,6 +202,7 @@ impl Config {
             max_sticky_sessions,
             cooldown_sec,
             fallback_enabled,
+            kiro_only,
         }
     }
 }

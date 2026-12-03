@@ -180,6 +180,9 @@ fn handle_client(
             let now = now_sec();
             let mut data = Vec::new();
             for (m, prov, efforts) in all_known_models() {
+                if cfg.kiro_only && prov != "kiro" {
+                    continue;
+                }
                 if !filter_prov.is_empty() && prov != filter_prov {
                     continue;
                 }
@@ -674,6 +677,7 @@ pub(crate) fn run_server(
     host_override: Option<String>,
     port_override: Option<u16>,
     fallback_override: Option<bool>,
+    kiro_only_override: bool,
 ) {
     if let Some(h) = host_override {
         cfg.host = h;
@@ -684,13 +688,21 @@ pub(crate) fn run_server(
     if let Some(fb) = fallback_override {
         cfg.fallback_enabled = Some(fb);
     }
+    if kiro_only_override {
+        cfg.kiro_only = true;
+    }
+    if cfg.kiro_only {
+        cfg.fallback_enabled = Some(false);
+    }
     let _ = fs::create_dir_all(&cfg.workdir);
     let standby = Arc::new(StandbyModelPool::new(cfg.clone()));
-    standby.prewarm_async(&resolve_agy_model(
-        &cfg.default_model,
-        "medium",
-        &cfg.default_model,
-    ));
+    if !cfg.kiro_only {
+        standby.prewarm_async(&resolve_agy_model(
+            &cfg.default_model,
+            "medium",
+            &cfg.default_model,
+        ));
+    }
     let sticky = Arc::new(StickySessionManager::new(cfg.clone(), Arc::clone(&standby)));
     let router = Arc::new(ProviderRouter::new(cfg.clone(), Arc::clone(&sticky)));
 

@@ -295,6 +295,7 @@ fn main() {
             let mut host_ov = None;
             let mut port_ov = None;
             let mut fb_ov = None;
+            let mut kiro_only_ov = false;
             let mut i = 1;
             while i < args.len() {
                 if args[i] == "--host" && i + 1 < args.len() {
@@ -306,6 +307,10 @@ fn main() {
                 } else if args[i] == "--no-fallback" {
                     fb_ov = Some(false);
                     i += 1;
+                } else if args[i] == "--kiro-only" {
+                    kiro_only_ov = true;
+                    fb_ov = Some(false);
+                    i += 1;
                 } else if args[i] == "--fallback" && i + 1 < args.len() {
                     fb_ov = parse_bool_flag(&args[i + 1]);
                     i += 2;
@@ -313,7 +318,7 @@ fn main() {
                     i += 1;
                 }
             }
-            run_server(cfg, host_ov, port_ov, fb_ov);
+            run_server(cfg, host_ov, port_ov, fb_ov, kiro_only_ov);
         }
         "fallback" => {
             let arg = args.get(1).map(|s| s.as_str()).unwrap_or("status");
