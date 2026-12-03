@@ -361,6 +361,38 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        "kiro" => {
+            let sub = args.get(1).map(|s| s.as_str()).unwrap_or("status");
+            let kp = crate::providers::KiroProvider::new();
+            match sub {
+                "import" => match kp.import_credentials() {
+                    Ok(msg) => println!("{msg}"),
+                    Err(e) => {
+                        eprintln!("Error: {e}");
+                        std::process::exit(1);
+                    }
+                },
+                "refresh" => match kp.force_refresh_token() {
+                    Ok(st) => println!("{}", st.dump_pretty()),
+                    Err(e) => {
+                        eprintln!("Error: {e}");
+                        std::process::exit(1);
+                    }
+                },
+                "status" => {
+                    if let Ok(resp) = http_call(&cfg.host, cfg.port, "GET", "/v1/kiro/stats", None)
+                    {
+                        println!("{}", resp.dump_pretty());
+                    } else {
+                        println!("{}", kp.stats().dump_pretty());
+                    }
+                }
+                _ => {
+                    eprintln!("Usage: cligate kiro [status|import|refresh]");
+                    std::process::exit(1);
+                }
+            }
+        }
         "status" => match http_call(&cfg.host, cfg.port, "GET", "/v1/router/status", None) {
             Ok(resp) => println!("{}", resp.dump_pretty()),
             Err(e) => {

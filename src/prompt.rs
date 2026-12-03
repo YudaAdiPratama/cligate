@@ -347,8 +347,14 @@ pub fn parse_tool_calls(output: &str) -> (String, Vec<Json>) {
                         Json::Str(s) => s,
                         other => other.dump(),
                     };
+                    let call_id = parsed
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| gen_hex_id("call_"));
                     tool_calls.push(Json::obj(vec![
-                        ("id", Json::Str(gen_hex_id("call_"))),
+                        ("id", Json::Str(call_id)),
                         ("type", Json::Str("function".to_string())),
                         (
                             "function",
